@@ -26,6 +26,100 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Configure this Cloudflare deployment
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+
+          const files = [
+            'wrangler.toml',
+            'workers/ingest/wrangler.toml',
+            'workers/consumer/wrangler.toml',
+            'workers/api/wrangler.toml',
+            'workers/console/wrangler.toml',
+            'workers/cron/wrangler.toml',
+          ];
+
+          for (const file of files) {
+            let text = fs.readFileSync(file, 'utf8')
+              .replaceAll('PLACEHOLDER_ACCOUNT_ID', process.env.CLOUDFLARE_ACCOUNT_ID)
+              .replaceAll('PLACEHOLDER_D1_DATABASE_ID', process.env.PVUV_D1_ID)
+              .replaceAll('PLACEHOLDER_KV_BLOCKLIST_ID', process.env.PVUV_KV_BLOCKLIST_ID)
+              .replaceAll('PLACEHOLDER_KV_SITE_CONFIG_ID', process.env.PVUV_KV_SITE_CONFIG_ID);
+
+            if (['workers/ingest/wrangler.toml', 'workers/api/wrangler.toml', 'workers/console/wrangler.toml'].includes(file)) {
+              text = text.replace(/routes = \[\n[\s\S]*?\n\]\n/, 'workers_dev = true\n');
+            }
+
+            if (file === 'workers/console/wrangler.toml') {
+              text = text
+                .replace(/^ADMIN_EMAILS = .*$/m, 'ADMIN_EMAILS = "tushenmei@gmail.com"')
+                .replace(/^INGEST_HOST = .*$/m, 'INGEST_HOST = "pvuv-ingest.tushenmei.workers.dev"')
+                .replace(/^GITHUB_CLIENT_ID = .*$/m, 'GITHUB_CLIENT_ID = "Ov23limsarv65s28ZIcv"');
+            }
+
+            fs.writeFileSync(file, text);
+          }
+          NODE
+
+      - run: npm run typecheck
+
+      - name: Build browser SDK
+        run: |
+          npm run build:sdk
+          cp sdk/dist/f.js workers/console/public/f.js
+
+      - name: Apply database migrations
+        run: npm run db:migrate:remote
+
+      - name: Deploy all Workers
+        run: npm run deploy:all
+
+      - name: Verify public endpoints
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 \
+            https://pvuv-console.tushenmei.workers.dev/ >/dev/null
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 \
+            https://pvuv-console.tushenmei.workers.dev/f.js >/dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            https://pvuv-api.tushenmei.workers.dev/v1/sites)" = "401"
+name: Deploy PVUV to Cloudflare
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pvuv-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: ed2a54ae267bcd2842c072ca3cb4c5ac
+  PVUV_D1_ID: 8f39b38b-86fa-4591-ba74-bb16c780644b
+  PVUV_KV_BLOCKLIST_ID: 3af310a5422b4933a01a023e1c4abc48
+  PVUV_KV_SITE_CONFIG_ID: 1dd433e8c55e43a3bfe257f6d53df127
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+    steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
